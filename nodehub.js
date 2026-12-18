@@ -134,7 +134,7 @@ function applyRules(nodes, rawRules = {}) {
     if (op === "keep" && k) list = list.filter(n => k.test(n.name));
     else if (op === "exclude" && e) list = list.filter(n => !e.test(n.name));
     else if (op === "remove" && rm) { const g = new RegExp(rm.source, rm.flags.includes("g") ? rm.flags : rm.flags + "g"); list = list.map(n => ({ ...n, name: n.name.replace(g, "").trim() || n.name })); }
-    else if (op === "rename" && m) { const g = new RegExp(m.source, m.flags.includes("g") ? m.flags : rm.flags + "g"); list = list.map(n => ({ ...n, name: m.test(n.name) ? n.name.replace(g, to) : n.name })); }
+    else if (op === "rename" && m) { const g = new RegExp(m.source, m.flags.includes("g") ? m.flags : m.flags + "g"); list = list.map(n => ({ ...n, name: m.test(n.name) ? n.name.replace(g, to) : n.name })); }
     else if (op === "organize" && r.organize) list = applyOrganize(list, r.organize_flag);
     else if (op === "sort" && r.sort) list = sortByText(list, r.sort);
   }
@@ -149,20 +149,30 @@ const packSub = nodes => b64Enc((nodes || []).map(n => {
   return `${base}#${encodeURIComponent(name)}`;
 }).filter(Boolean).join("\n"));
 
-const readStore = () => {
+function readStore() {
   const raw = $persistentStore.read(STORE);
-  if (!raw) { const init = { subscriptions: [] }; $persistentStore.write(JSON.stringify(init), STORE); return init; }
+  if (raw === undefined || raw === null || raw === "") {
+    const init = { subscriptions: [] };
+    $persistentStore.write(JSON.stringify(init), STORE);
+    return init;
+  }
   try { const o = JSON.parse(raw); return o && Array.isArray(o.subscriptions) ? o : { subscriptions: [] }; } catch { return { subscriptions: [] }; }
-};
-const writeStore = store => $persistentStore.write(JSON.stringify(store), STORE);
-const notify = (title, body) => { if (typeof $notification !== "undefined" && $notification.post) $notification.post(title, "", body); };
-const httpGet = (url, headers, timeoutSec) => new Promise((resolve, reject) => {
-  $httpClient.get({ url, headers, timeout: timeoutSec }, (err, resp, data) => {
-    if (err) return reject(new Error(String(err)));
-    const status = resp && (resp.status ?? resp.statusCode) || 0;
-    resolve({ status, text: typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: false }).decode(data || new Uint8Array(0)) });
+}
+
+function writeStore(store) {
+  $persistentStore.write(JSON.stringify(store), STORE);
+}
+
+function httpGet(url, headers, timeout) {
+  return new Promise((resolve, reject) => {
+    $httpClient.get({ url, headers, timeout }, (error, response, data) => {
+      if (error) return reject(new Error(error));
+      const status = response ? (response.status ?? response.statusCode ?? 0) : 0;
+      const text = typeof data === "string" ? data : (data ? new TextDecoder("utf-8", { fatal: false }).decode(data) : "");
+      resolve({ status, text });
+    });
   });
-});
+}
 
 async function fetchSub(url) {
   if (!/^https?:\/\//i.test(String(url || "").trim())) throw new Error("订阅地址无效");
@@ -174,86 +184,108 @@ async function fetchSub(url) {
   return { raw_nodes: rawNodes, traffic_text: tr.traffic_text, userinfo_header: tr.userinfo_header };
 }
 
+const cors = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
 const req = (typeof $request !== "undefined" && $request) ? $request : {};
 const method = String(req.method || "GET").toUpperCase();
 const pathname = pathOf(req.url || "");
-const cors = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
-const json = (d, status = 200) => ({ status, headers: cors, body: JSON.stringify(d) });
-const subRes = (body, status = 200, userinfo = "") => { const h = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "Profile-Update-Interval": "24" }; if (userinfo) h["Subscription-Userinfo"] = userinfo; return { status, headers: h, body: method === "HEAD" ? "" : body }; };
+const json = (d, status = 200) => ({ response: { status, headers: cors, body: JSON.stringify(d) } });
+const subRes = (body, status = 200, userinfo = "") => { const h = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "Profile-Update-Interval": "24" }; if (userinfo) h["Subscription-Userinfo"] = userinfo; return { response: { status, headers: h, body: method === "HEAD" ? "" : body } }; };
 
-const store = readStore();
-let out;
+let store = readStore();
+if (!store || !Array.isArray(store.subscriptions)) { store = { subscriptions: [] }; writeStore(store); }
 
 if (pathname.startsWith("/sub/")) {
   const id = decU(pathname.slice(5).split("/")[0] || "").trim(), idx = store.subscriptions.findIndex(x => x.id === id);
-  if (idx < 0) out = subRes("Not found", 404);
-  else {
+  if (idx < 0) {
+    $done(subRes("Not found", 404));
+  } else {
     const s = store.subscriptions[idx], fb = (s.nodes && s.nodes.length) ? s.nodes : (s.raw_nodes || []);
     try {
       const fetched = await fetchSub(s.source_url);
       const next = { ...s, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "" };
       store.subscriptions[idx] = next; writeStore(store);
-      out = subRes(packSub(applyRules(fetched.raw_nodes, s.rules)), 200, next.userinfo_header);
+      $done(subRes(packSub(applyRules(fetched.raw_nodes, s.rules)), 200, next.userinfo_header));
     } catch (err) {
-      notify("请求失败", `机场：${errMsg(err)}\n返回旧的缓存节点`);
-      out = subRes(packSub(fb), 200, s.userinfo_header || "");
+      const label = String(s.name || "").trim() || "机场";
+      const detail = `${label}：${errMsg(err)}`;
+      $notification.post("请求失败", "", `${detail}\n返回旧的缓存节点`);
+      $done(subRes(packSub(fb), 200, s.userinfo_header || ""));
     }
   }
 } else if (method === "OPTIONS") {
-  out = { status: 204, headers: cors, body: "" };
+  $done({ response: { status: 204, headers: cors, body: "" } });
 } else {
   const path = pathname.replace(/^\/api/, "") || "/";
   const subMatch = path.match(/^\/subscriptions\/([^/]+)$/);
   const refreshMatch = path.match(/^\/subscriptions\/([^/]+)\/refresh$/);
-  let body = {};
-  if (method === "POST" && req.body) {
-    try { body = typeof req.body === "string" ? JSON.parse(req.body) : req.body; } catch { out = json({ ok: false, error: "Invalid JSON" }, 400); }
-  }
-  if (out) { /* JSON parse error */ }
-  else if (method === "GET" && path === "/subscriptions") out = json({ ok: true, subscriptions: store.subscriptions });
-  else if (method === "GET" && subMatch) { const id = decU(subMatch[1]).trim(), s = store.subscriptions.find(x => x.id === id); out = s ? json({ ok: true, subscription: s }) : json({ ok: false, error: "订阅不存在" }, 404); }
-  else if (method === "DELETE" && subMatch) { const id = decU(subMatch[1]).trim(); store.subscriptions = store.subscriptions.filter(x => x.id !== id); writeStore(store); out = json({ ok: true, subscriptions: store.subscriptions }); }
-  else if (method === "POST" && refreshMatch) {
+
+  if (method === "GET" && path === "/subscriptions") {
+    $done(json({ ok: true, subscriptions: store.subscriptions }));
+  } else if (method === "GET" && subMatch) {
+    const id = decU(subMatch[1]).trim(), s = store.subscriptions.find(x => x.id === id);
+    $done(s ? json({ ok: true, subscription: s }) : json({ ok: false, error: "订阅不存在" }, 404));
+  } else if (method === "DELETE" && subMatch) {
+    const id = decU(subMatch[1]).trim();
+    store.subscriptions = store.subscriptions.filter(x => x.id !== id); writeStore(store);
+    $done(json({ ok: true, subscriptions: store.subscriptions }));
+  } else if (method === "POST" && refreshMatch) {
     const id = decU(refreshMatch[1]).trim(), idx = store.subscriptions.findIndex(x => x.id === id);
-    if (idx < 0) out = json({ ok: false, error: "订阅不存在" }, 404);
-    else {
+    if (idx < 0) {
+      $done(json({ ok: false, error: "订阅不存在" }, 404));
+    } else {
       const s = store.subscriptions[idx];
       try {
         const fetched = await fetchSub(s.source_url);
         const updated = { ...s, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "", raw_nodes: fetched.raw_nodes, nodes: applyRules(fetched.raw_nodes, s.rules), updated_at: Date.now() };
         store.subscriptions[idx] = updated; writeStore(store);
-        out = json({ ok: true, subscription: updated, subscriptions: store.subscriptions });
-      } catch (err) { const reason = errMsg(err); notify("请求失败", `${reason}\n返回旧的缓存节点`); out = json({ ok: false, error: reason, fallback: "返回旧的缓存节点" }, 502); }
+        $done(json({ ok: true, subscription: updated, subscriptions: store.subscriptions }));
+      } catch (err) {
+        const label = String(s.name || "").trim() || STORE;
+        const detail = `${label}：${errMsg(err)}`;
+        $notification.post("请求失败", "", `${detail}\n返回旧的缓存节点`);
+        $done(json({ ok: false, error: detail, fallback: "返回旧的缓存节点" }, 502));
+      }
     }
-  } else if (method === "POST" && path === "/nodes/fetch") {
-    const srcUrl = String(body.source_url || "").trim();
-    try {
-      const fetched = await fetchSub(srcUrl), nodes = applyRules(fetched.raw_nodes, body.rules), id = subId(srcUrl);
-      out = json({ ok: true, id, share_url: SUB_BASE + id, traffic_text: fetched.traffic_text, userinfo_header: fetched.userinfo_header, raw_count: fetched.raw_nodes.length, count: nodes.length, raw_nodes: fetched.raw_nodes, nodes });
-    } catch (err) { const reason = errMsg(err); notify("请求失败", `${reason}\n返回旧的缓存节点`); out = json({ ok: false, error: reason, fallback: "返回旧的缓存节点" }, 502); }
-  } else if (method === "POST" && path === "/nodes/preview") {
-    out = json({ ok: true, count: applyRules(body.raw_nodes || [], body.rules).length, nodes: applyRules(body.raw_nodes || [], body.rules) });
-  } else if (method === "POST" && path === "/subscriptions") {
-    const name = String(body.name || "").trim() || "未命名订阅", sourceUrl = String(body.source_url || "").trim(), id = subId(sourceUrl), rules = normRules(body.rules), rawNodes = Array.isArray(body.raw_nodes) ? body.raw_nodes : [];
-    const nodes = Array.isArray(body.nodes) ? body.nodes : applyRules(rawNodes, rules);
-    const reqId = body.id ? String(body.id).trim() : "", byIdIdx = reqId ? store.subscriptions.findIndex(x => x.id === reqId) : -1;
-    const prev = byIdIdx >= 0 ? store.subscriptions[byIdIdx] : store.subscriptions.find(x => x.id === id);
-    const sid = byIdIdx >= 0 ? store.subscriptions[byIdIdx].id : (reqId || id);
-    const item = { id: sid, share_url: SUB_BASE + sid, name, source_url: sourceUrl, traffic_text: String(body.traffic_text ?? prev?.traffic_text ?? ""), userinfo_header: String(body.userinfo_header ?? prev?.userinfo_header ?? ""), rules, raw_nodes: rawNodes, nodes, updated_at: Date.now() };
-    if (byIdIdx >= 0) store.subscriptions[byIdIdx] = item;
-    else { const i = store.subscriptions.findIndex(x => x.id === item.id); if (i >= 0) store.subscriptions[i] = item; else store.subscriptions.unshift(item); }
-    store.subscriptions = store.subscriptions.filter((x, i) => x.id !== item.id || i === (byIdIdx >= 0 ? byIdIdx : store.subscriptions.findIndex(y => y.id === item.id)));
-    writeStore(store);
-    out = json({ ok: true, subscription: item, subscriptions: store.subscriptions });
-  } else if (method === "POST" && path === "/subscriptions/order") {
-    const ids = Array.isArray(body.subscription_ids) ? body.subscription_ids.map(String) : [], map = new Map(store.subscriptions.map(s => [s.id, s])), next = [];
-    for (const id of ids) { if (map.has(id)) { next.push(map.get(id)); map.delete(id); } }
-    for (const s of store.subscriptions) { if (map.has(s.id)) next.push(s); }
-    store.subscriptions = next; writeStore(store);
-    out = json({ ok: true, subscriptions: store.subscriptions });
   } else {
-    out = json({ ok: false, error: "Not Found" }, 404);
+    let body = {}, badJson = false;
+    if (method === "POST" && req.body) {
+      try { body = typeof req.body === "string" ? JSON.parse(req.body) : req.body; } catch { badJson = true; }
+    }
+    if (badJson) {
+      $done(json({ ok: false, error: "Invalid JSON" }, 400));
+    } else if (method === "POST" && path === "/nodes/fetch") {
+      const srcUrl = String(body.source_url || "").trim();
+      try {
+        const fetched = await fetchSub(srcUrl), nodes = applyRules(fetched.raw_nodes, body.rules), id = subId(srcUrl);
+        $done(json({ ok: true, id, share_url: SUB_BASE + id, traffic_text: fetched.traffic_text, userinfo_header: fetched.userinfo_header, raw_count: fetched.raw_nodes.length, count: nodes.length, raw_nodes: fetched.raw_nodes, nodes }));
+      } catch (err) {
+        const label = String(body.name || "").trim() || "拉取订阅";
+        const detail = `${label}：${errMsg(err)}`;
+        $notification.post("请求失败", "", detail);
+        $done(json({ ok: false, error: detail }, 502));
+      }
+    } else if (method === "POST" && path === "/nodes/preview") {
+      $done(json({ ok: true, count: applyRules(body.raw_nodes || [], body.rules).length, nodes: applyRules(body.raw_nodes || [], body.rules) }));
+    } else if (method === "POST" && path === "/subscriptions") {
+      const name = String(body.name || "").trim() || "未命名订阅", sourceUrl = String(body.source_url || "").trim(), id = subId(sourceUrl), rules = normRules(body.rules), rawNodes = Array.isArray(body.raw_nodes) ? body.raw_nodes : [];
+      const nodes = Array.isArray(body.nodes) ? body.nodes : applyRules(rawNodes, rules);
+      const reqId = body.id ? String(body.id).trim() : "", byIdIdx = reqId ? store.subscriptions.findIndex(x => x.id === reqId) : -1;
+      const prev = byIdIdx >= 0 ? store.subscriptions[byIdIdx] : store.subscriptions.find(x => x.id === id);
+      const sid = byIdIdx >= 0 ? store.subscriptions[byIdIdx].id : (reqId || id);
+      const item = { id: sid, share_url: SUB_BASE + sid, name, source_url: sourceUrl, traffic_text: String(body.traffic_text ?? prev?.traffic_text ?? ""), userinfo_header: String(body.userinfo_header ?? prev?.userinfo_header ?? ""), rules, raw_nodes: rawNodes, nodes, updated_at: Date.now() };
+      if (byIdIdx >= 0) store.subscriptions[byIdIdx] = item;
+      else { const i = store.subscriptions.findIndex(x => x.id === item.id); if (i >= 0) store.subscriptions[i] = item; else store.subscriptions.unshift(item); }
+      store.subscriptions = store.subscriptions.filter((x, i) => x.id !== item.id || i === (byIdIdx >= 0 ? byIdIdx : store.subscriptions.findIndex(y => y.id === item.id)));
+      writeStore(store);
+      $done(json({ ok: true, subscription: item, subscriptions: store.subscriptions }));
+    } else if (method === "POST" && path === "/subscriptions/order") {
+      const ids = Array.isArray(body.subscription_ids) ? body.subscription_ids.map(String) : [], map = new Map(store.subscriptions.map(s => [s.id, s])), next = [];
+      for (const id of ids) { if (map.has(id)) { next.push(map.get(id)); map.delete(id); } }
+      for (const s of store.subscriptions) { if (map.has(s.id)) next.push(s); }
+      store.subscriptions = next; writeStore(store);
+      $done(json({ ok: true, subscriptions: store.subscriptions }));
+    } else {
+      $done(json({ ok: false, error: "Not Found" }, 404));
+    }
   }
 }
-
-$done(out);
