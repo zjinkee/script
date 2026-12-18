@@ -1,547 +1,259 @@
-const STORE_KEY = "Node-Hub";
-const CLIENT_UA = "Shadowrocket/3218 CFNetwork/3860.600.12 Darwin/25.5.0 iPhone18.1";
+const STORE = "NodeHub";
+const SUB_BASE = "https://node.hub/sub/";
+const UA = "Shadowrocket/3218 CFNetwork/3860.600.12 Darwin/25.5.0 iPhone18.1";
 
-const REGION_RULES = [
-  { name: "香港", zh: ["香港"], codes: ["HK"], flag: "🇭🇰" },
-  { name: "台湾", zh: ["台湾"], codes: ["TW"], flag: " " },
-  { name: "日本", zh: ["日本"], codes: ["JP"], flag: "🇯🇵" },
-  { name: "新加坡", zh: ["新加坡"], codes: ["SG"], flag: "🇸🇬" },
-  { name: "韩国", zh: ["韩国"], codes: ["KR"], flag: "🇰🇷" },
-  { name: "美国", zh: ["美国"], codes: ["US"], flag: "🇺🇸" },
-  { name: "英国", zh: ["英国"], codes: ["UK", "GB"], flag: "🇬🇧" },
-  { name: "德国", zh: ["德国"], codes: ["DE"], flag: "🇩🇪" },
-  { name: "法国", zh: ["法国"], codes: ["FR"], flag: "🇫🇷" },
-  { name: "加拿大", zh: ["加拿大"], codes: ["CA"], flag: "🇨🇦" },
-  { name: "澳大利亚", zh: ["澳大利亚"], codes: ["AU"], flag: "🇦🇺" },
-  { name: "俄罗斯", zh: ["俄罗斯"], codes: ["RU"], flag: "🇷🇺" },
-  { name: "印度", zh: ["印度"], codes: ["IN"], flag: "🇮🇳" },
-  { name: "马来西亚", zh: ["马来西亚"], codes: ["MY"], flag: "🇲🇾" },
-  { name: "泰国", zh: ["泰国"], codes: ["TH"], flag: "🇹🇭" },
-  { name: "越南", zh: ["越南"], codes: ["VN"], flag: "🇻🇳" },
-  { name: "菲律宾", zh: ["菲律宾"], codes: ["PH"], flag: "🇵🇭" },
-  { name: "土耳其", zh: ["土耳其"], codes: ["TR"], flag: "🇹🇷" },
-  { name: "阿根廷", zh: ["阿根廷"], codes: ["AR"], flag: "🇦🇷" },
-  { name: "巴西", zh: ["巴西"], codes: ["BR"], flag: "🇧🇷" }
-];
+const decU = s => { try { return decodeURIComponent(s); } catch { return s; } };
+const rx = p => { if (!p) return null; try { return new RegExp(p); } catch { return null; } };
+const errMsg = e => e && e.message ? e.message : String(e);
+const pathOf = u => { const s = String(u || ""), m = s.match(/^[a-zA-Z]+:\/\/[^/]+(\/[^?#]*)?/); return m ? (m[1] || "/") : (s.split("?")[0] || "/"); };
+const subId = u => {
+  let h1 = 0x811c9dc5, h2 = 0x01000193, s = String(u || "").trim();
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 0x01000193); h2 = Math.imul(h2 ^ (c + (i & 255)), 0x85ebca6b); }
+  return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+};
 
-const NON_NODE_RE = /(到期|过期|官网|网站|续费|套餐|流量|公告|客服|邀请)/i;
-const FLAG_EMOJI_RE = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
-
-function defaultSettings() {
-  return {
-    theme: "default",
-    fontScale: 100,
-    fontWeight: "normal",
-    fontFamily: "system"
-  };
+function b64Dec(s) {
+  const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const c = String(s || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!c) return "";
+  const p = c + "=".repeat((4 - c.length % 4) % 4), out = [];
+  for (let i = 0; i < p.length; i += 4) {
+    const a = b64.indexOf(p[i]), b = b64.indexOf(p[i + 1]), x = p[i + 2] === "=" ? -1 : b64.indexOf(p[i + 2]), y = p[i + 3] === "=" ? -1 : b64.indexOf(p[i + 3]);
+    if (a < 0 || b < 0) break;
+    out.push((a << 2) | (b >> 4));
+    if (x >= 0) out.push(((b & 15) << 4) | (x >> 2));
+    if (y >= 0) out.push(((x & 3) << 6) | y);
+  }
+  try { return new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(out)); } catch { return out.map(n => String.fromCharCode(n)).join(""); }
 }
 
-function normalizeSettings(raw) {
-  const s = raw && typeof raw === "object" ? raw : {};
-  const validThemes = ["default", "seasalt", "oat", "sage"];
-  const validWeights = ["light", "normal", "bold"];
-  const validFamilies = ["system", "sans", "serif", "mono"];
-  const scaleNum = Number(s.fontScale);
-  const fontScale = Number.isFinite(scaleNum) ? Math.min(130, Math.max(80, Math.round(scaleNum))) : 100;
-  return {
-    theme: validThemes.includes(s.theme) ? s.theme : "default",
-    fontScale,
-    fontWeight: validWeights.includes(s.fontWeight) ? s.fontWeight : "normal",
-    fontFamily: validFamilies.includes(s.fontFamily) ? s.fontFamily : "system"
-  };
+function b64Enc(t) {
+  const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let bytes;
+  try { bytes = new TextEncoder().encode(String(t || "")); } catch { const s = String(t || ""); bytes = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i) & 255; }
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i], b1 = i + 1 < bytes.length ? bytes[i + 1] : -1, b2 = i + 2 < bytes.length ? bytes[i + 2] : -1;
+    out += b64[b0 >> 2] + b64[((b0 & 3) << 4) | (b1 >= 0 ? b1 >> 4 : 0)] + (b1 >= 0 ? b64[((b1 & 15) << 2) | (b2 >= 0 ? b2 >> 6 : 0)] : "=") + (b2 >= 0 ? b64[b2 & 63] : "=");
+  }
+  return out;
 }
 
-function statusTextOf(status) {
-  const map = { 200: "OK", 400: "Bad Request", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway" };
-  return map[status] || "OK";
+const parseSize = r => {
+  const units = { B: 1, KB: 1024, MB: 1048576, GB: 1073741824, TB: 1099511627776, PB: 1125899906842624 };
+  const m = String(r || "").trim().match(/^([\d.]+)\s*([KMGTPE]?B)$/i);
+  if (!m) return null;
+  const v = parseFloat(m[1]), u = m[2].toUpperCase();
+  return isNaN(v) || !units[u] ? null : { val: v, unit: u, bytes: Math.round(v * units[u]) };
+};
+
+const fmtUnit = (b, u) => {
+  const units = { B: 1, KB: 1024, MB: 1048576, GB: 1073741824, TB: 1099511627776, PB: 1125899906842624 };
+  const n = Math.max(0, b / (units[u] || units.GB));
+  return (n >= 100 ? Math.round(n) : Math.round(n * 10) / 10) + u;
+};
+
+function parseExpire(exp) {
+  const s = String(exp || "").trim();
+  if (!s || /长期|永久|无限|不限|never/i.test(s)) return 0;
+  const m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+  if (!m) return 0;
+  const ts = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  return isNaN(ts) ? 0 : Math.floor(ts / 1000);
 }
 
-function stashRespond(status, headers, body) {
-  const code = Number(status) || 200;
-  $done({
-    response: {
-      status: code,
-      headers: Object.assign({ "Cache-Control": "no-store" }, headers || {}),
-      body: String(body ?? "")
-    }
+function parseTraffic(text) {
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!/^STATUS=/i.test(line)) continue;
+    const exp = (line.match(/Expires:(.+)$/i) || [])[1]?.trim() || "", up = parseSize((line.match(/↑:([^,]+)/) || [])[1]), dn = parseSize((line.match(/↓:([^,]+)/) || [])[1]), tot = parseSize((line.match(/TOT:([^,💡\s]+)/i) || [])[1]);
+    const upB = up ? up.bytes : 0, dnB = dn ? dn.bytes : 0, totB = tot ? tot.bytes : 0, expTs = parseExpire(exp);
+    const header = (upB || dnB || totB || expTs) ? `upload=${upB}; download=${dnB}; total=${totB}; expire=${expTs}` : "";
+    if (!tot) return { traffic_text: exp, userinfo_header: header };
+    const rem = Math.max(0, tot.bytes - (upB + dnB));
+    return { traffic_text: `${tot.val}${tot.unit} / ${fmtUnit(rem, tot.unit)}${exp ? " " + exp : ""}`, userinfo_header: header };
+  }
+  return { traffic_text: "", userinfo_header: "" };
+}
+
+function parseNodes(text) {
+  const lines = String(text || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (/^STATUS=/i.test(raw)) continue;
+    const m = raw.match(/^([a-zA-Z0-9+.-]+):\/\//);
+    if (!m) continue;
+    let p = m[1].toLowerCase();
+    if (p === "hy2") p = "hysteria2";
+    const proto = p.toUpperCase(), hi = raw.indexOf("#");
+    let name = hi >= 0 ? decU(raw.slice(hi + 1)).trim() : "";
+    if (!name && p === "vmess") { try { name = String(JSON.parse(b64Dec(raw.slice(8).split("#")[0])).ps || "").trim(); } catch {} }
+    if (!name && p === "ssr") { try { const rm = (raw.slice(6).split("/?")[1] || "").match(/remarks=([^&]+)/); if (rm) name = b64Dec(rm[1]).trim(); } catch {} }
+    name = name || `节点 ${i + 1}`;
+    if (/(到期|流量|官网|地址)/i.test(name)) continue;
+    out.push({ id: `${i}_${proto}`, name, protocol: proto, raw });
+  }
+  return out;
+}
+
+const sortByText = (list, expr) => {
+  const ks = String(expr || "").split(">").map(s => s.trim()).filter(Boolean);
+  if (!ks.length) return list.slice();
+  const rank = n => { const nm = String(n.name || ""), i = ks.findIndex(k => nm.includes(k)); return i < 0 ? ks.length : i; };
+  return list.map((n, i) => ({ n, i, r: rank(n) })).sort((a, b) => a.r - b.r || a.i - b.i).map(x => x.n);
+};
+
+function applyOrganize(list, flag) {
+  const regions = [
+    { label: "香港", flag: "🇭🇰", terms: ["香港", "HK", "HKG"] }, { label: "台湾", flag: "🇨🇳", terms: ["台湾", "TW", "TWN"] },
+    { label: "日本", flag: "🇯🇵", terms: ["日本", "JP", "JPN"] }, { label: "美国", flag: "🇺🇸", terms: ["美国", "US", "USA"] },
+    { label: "新加坡", flag: "🇸🇬", terms: ["新加坡", "SG", "SGP"] }, { label: "韩国", flag: "🇰🇷", terms: ["韩国", "KR", "KOR"] },
+    { label: "英国", flag: "🇬🇧", terms: ["英国", "UK", "GB", "GBR"] }, { label: "德国", flag: "🇩🇪", terms: ["德国", "DE", "DEU"] },
+    { label: "法国", flag: "🇫🇷", terms: ["法国", "FR", "FRA"] }
+  ];
+  const m = [], rest = [];
+  list.forEach((n, i) => {
+    const up = String(n.name || "").toUpperCase();
+    const r = regions.findIndex(x => x.terms.some(t => up.includes(t.toUpperCase())));
+    if (r >= 0) m.push({ n, i, r }); else rest.push({ ...n });
   });
+  m.sort((a, b) => a.r - b.r || a.i - b.i);
+  const seq = {};
+  return m.map(({ n, r }) => { const reg = regions[r]; seq[reg.label] = (seq[reg.label] || 0) + 1; return { ...n, name: `${flag ? reg.flag : ""}${reg.label}${String(seq[reg.label]).padStart(2, "0")}` }; }).concat(rest);
 }
 
-function sendJson(data, status = 200) {
-  stashRespond(
-    status,
-    { "Content-Type": "application/json; charset=utf-8" },
-    JSON.stringify(data, null, 2)
-  );
-}
+const normRules = r => {
+  const x = r || {};
+  return { order: Array.isArray(x.order) ? x.order : ["keep", "exclude", "remove", "rename", "organize", "sort"], keep: x.keep || "", exclude: x.exclude || "", remove: x.remove || "", rename_match: x.rename_match || "", rename_to: x.rename_to || "", sort: x.sort || "", organize: !!x.organize, organize_flag: !!x.organize_flag };
+};
 
-function sendText(text, status = 200, extraHeaders = {}) {
-  const method = String(($request && $request.method) || "GET").toUpperCase();
-  stashRespond(
-    status,
-    Object.assign({ "Content-Type": "text/plain; charset=utf-8" }, extraHeaders),
-    method === "HEAD" ? "" : String(text ?? "")
-  );
-}
-
-function formatFetchError(err) {
-  const text = String(typeof err === "string" ? err : ((err && (err.message || err.code)) || ""));
-  const codeMatch = text.match(/\b([45]\d{2})\b/);
-  if (codeMatch) return "请求失败 (状态码: " + codeMatch[1] + ")";
-  const low = text.toLowerCase();
-  if (/timeout|timed out|aborted/.test(low)) return "请求超时";
-  if (/dns|enotfound|getaddrinfo|resolve/.test(low)) return "域名解析失败";
-  if (/refused|econnrefused/.test(low)) return "连接被拒绝";
-  if (/reset|econnreset/.test(low)) return "网络连接断开";
-  if (/unreachable|enetunreach|ehostunreach/.test(low)) return "网络不可达";
-  if (/tls|ssl|cert/.test(low)) return "证书校验失败";
-  return "请求失败";
-}
-
-function buildSubId12(rawUrl) {
-  const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", src = String(rawUrl || "").trim();
-  let s1 = 0x811c9dc5, s2 = 0x9e3779b9;
-  for (let i = 0; i < src.length; i++) {
-    const c = src.charCodeAt(i);
-    s1 = Math.imul((s1 ^ c) >>> 0, 0x01000193) >>> 0;
-    s2 = Math.imul((s2 + (c << (i % 8))) >>> 0, 0x85ebca6b) >>> 0;
+function applyRules(nodes, rawRules = {}) {
+  const r = normRules(rawRules), k = rx(r.keep), e = rx(r.exclude), rm = rx(r.remove), m = rx(r.rename_match), to = String(r.rename_to || "");
+  let list = (nodes || []).map(n => ({ ...n }));
+  for (const op of r.order) {
+    if (op === "keep" && k) list = list.filter(n => k.test(n.name));
+    else if (op === "exclude" && e) list = list.filter(n => !e.test(n.name));
+    else if (op === "remove" && rm) { const g = new RegExp(rm.source, rm.flags.includes("g") ? rm.flags : rm.flags + "g"); list = list.map(n => ({ ...n, name: n.name.replace(g, "").trim() || n.name })); }
+    else if (op === "rename" && m) { const g = new RegExp(m.source, m.flags.includes("g") ? m.flags : rm.flags + "g"); list = list.map(n => ({ ...n, name: m.test(n.name) ? n.name.replace(g, to) : n.name })); }
+    else if (op === "organize" && r.organize) list = applyOrganize(list, r.organize_flag);
+    else if (op === "sort" && r.sort) list = sortByText(list, r.sort);
   }
-  let code = "", mix = (s1 ^ s2) >>> 0;
-  for (let i = 0; i < 12; i++) {
-    mix = Math.imul((mix ^ (i * 0x27d4eb2d + s1)) >>> 0, 0xc2b2ae35) >>> 0;
-    code += alphabet[mix % alphabet.length];
-    mix = ((mix >>> 7) | (mix << 25)) >>> 0;
-  }
-  return code;
+  return list;
 }
 
-function normalizeRules(rules) {
-  const r = rules && typeof rules === "object" ? rules : {};
-  const sort = typeof r.sort === "string" ? r.sort : (Array.isArray(r.sort) ? r.sort.map(String).filter(Boolean).join(">") : "");
-  const tidyObj = r.tidy && typeof r.tidy === "object" ? r.tidy : {};
-  return {
-    keep: Array.isArray(r.keep) ? r.keep.map(String) : [],
-    exclude: Array.isArray(r.exclude) ? r.exclude.map(String) : [],
-    delname: Array.isArray(r.delname) ? r.delname.map(String) : [],
-    rename: Array.isArray(r.rename) ? r.rename.map(p => ({ old: String((p && p.old) ?? ""), new: String((p && p.new) ?? "") })) : [],
-    sort,
-    tidy: Boolean(typeof r.tidy === "object" ? tidyObj.on : r.tidy),
-    keepFlag: Boolean(typeof r.keepFlag === "boolean" ? r.keepFlag : tidyObj.keepFlag)
-  };
-}
+const packSub = nodes => b64Enc((nodes || []).map(n => {
+  const raw = String(n.raw || "").trim(), name = String(n.name || "").trim();
+  if (!raw || !name) return raw;
+  const base = raw.includes("#") ? raw.slice(0, raw.indexOf("#")) : raw;
+  if (/^vmess:\/\//i.test(raw)) { try { const o = JSON.parse(b64Dec(base.slice(8))); o.ps = name; return "vmess://" + b64Enc(JSON.stringify(o)); } catch {} }
+  return `${base}#${encodeURIComponent(name)}`;
+}).filter(Boolean).join("\n"));
 
-function getStorage() {
-  let raw = typeof $persistentStore !== "undefined" && typeof $persistentStore.read === "function"
-    ? $persistentStore.read(STORE_KEY)
-    : null;
-  if (typeof raw === "string") {
-    try { raw = JSON.parse(raw); } catch (_) { raw = null; }
-  }
-  if (!raw || typeof raw !== "object" || !raw.groups || typeof raw.groups !== "object") {
-    const initData = { version: 1, groups: {}, settings: defaultSettings() };
-    putStorage(initData);
-    return initData;
-  }
-  raw.settings = normalizeSettings(raw.settings);
-  return raw;
-}
-
-function putStorage(data) {
-  const groups = (data && data.groups) || {}, cleanGroups = {};
-  for (const id of Object.keys(groups)) {
-    const g = groups[id];
-    if (!g || typeof g !== "object") continue;
-    cleanGroups[id] = {
-      id: String(g.id || id),
-      remark: String(g.remark || id),
-      url: String(g.url || ""),
-      subUrl: String(g.subUrl || ("https://node.hub/sub/" + id)),
-      rules: normalizeRules(g.rules),
-      updatedAt: Number(g.updatedAt) || Date.now()
-    };
-  }
-  const payload = { version: 1, groups: cleanGroups, settings: normalizeSettings(data && data.settings) };
-  const formatted = JSON.stringify(payload, null, 2);
-  if (typeof $persistentStore !== "undefined" && typeof $persistentStore.write === "function") {
-    $persistentStore.write(formatted, STORE_KEY);
-  }
-}
-
-function reorderGroupsMap(groups, order) {
-  const src = groups && typeof groups === "object" ? groups : {};
-  const ordered = {};
-  if (Array.isArray(order)) {
-    for (const rawId of order) {
-      const id = String(rawId || "").trim();
-      if (id && Object.prototype.hasOwnProperty.call(src, id) && !Object.prototype.hasOwnProperty.call(ordered, id)) {
-        ordered[id] = src[id];
-      }
-    }
-  }
-  for (const id of Object.keys(src)) {
-    if (!Object.prototype.hasOwnProperty.call(ordered, id)) {
-      ordered[id] = src[id];
-    }
-  }
-  return ordered;
-}
-
-function decodeB64Text(input) {
-  const cleaned = String(input || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-  if (!cleaned) return "";
-  const b64 = cleaned + (cleaned.length % 4 === 0 ? "" : "=".repeat(4 - (cleaned.length % 4)));
-  if (typeof atob === "function") {
-    const bin = atob(b64), arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return new TextDecoder("utf-8", { fatal: false }).decode(arr);
-  }
-  return Buffer.from(b64, "base64").toString("utf8");
-}
-
-function encodeB64Text(plain) {
-  const text = String(plain || "");
-  if (typeof btoa === "function") {
-    const bytes = new TextEncoder().encode(text);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-  }
-  return Buffer.from(text, "utf8").toString("base64");
-}
-
-function fmtNum(n) { return String(Number(Number(n).toFixed(2))); }
-
-function parseExpireSeconds(rawExp) {
-  const clean = String(rawExp || "").trim();
-  if (!clean || /长期|无限|永久|never/i.test(clean)) return 0;
-  const norm = clean.replace(/年|月|\./g, "-").replace(/日/g, " ").replace(/\//g, "-").trim();
-  let dt = new Date(norm);
-  if (Number.isNaN(dt.getTime()) && /^\d{4}-\d{1,2}-\d{1,2}$/.test(norm)) dt = new Date(norm + "T23:59:59");
-  return Number.isNaN(dt.getTime()) ? 0 : Math.floor(dt.getTime() / 1000);
-}
-
-function parseStatusLine(line) {
-  const scaleMap = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4, PB: 1024 ** 5 };
-  const parseSize = str => {
-    const m = String(str || "").trim().match(/^([\d.]+)\s*([TGMKPB]?B)$/i);
-    if (!m) return null;
-    const val = parseFloat(m[1]);
-    if (!Number.isFinite(val)) return null;
-    const unit = m[2].toUpperCase();
-    return { val, unit, bytes: Math.round(val * (scaleMap[unit] || 1)) };
-  };
-  const upItem = parseSize((line.match(/↑\s*[:：]?\s*([\d.]+\s*[TGMKPB]?B)/i) || [])[1]);
-  const downItem = parseSize((line.match(/↓\s*[:：]?\s*([\d.]+\s*[TGMKPB]?B)/i) || [])[1]);
-  const totItem = parseSize((line.match(/TOT\s*[:：]?\s*([\d.]+\s*[TGMKPB]?B)/i) || [])[1]);
-  const expireText = ((line.match(/Expires?\s*[:：]\s*(.+?)(?=\s*(?:💡|\||$))/i) || [])[1] || "").trim();
-  const unit = (totItem && totItem.unit) || (upItem && upItem.unit) || (downItem && downItem.unit) || "GB";
-  const upBytes = upItem ? upItem.bytes : 0, downBytes = downItem ? downItem.bytes : 0, totBytes = totItem ? totItem.bytes : 0;
-  const usedInUnit = (upBytes + downBytes) / (scaleMap[unit] || scaleMap.GB);
-  const totalText = totItem ? (fmtNum(totItem.val) + totItem.unit) : "";
-  const remText = totItem ? (fmtNum(Math.max(0, totItem.val - usedInUnit)) + totItem.unit) : "";
-  const ratio = totItem && totItem.val > 0 ? Math.min(1, Math.max(0, usedInUnit / totItem.val)) : null;
-  const parts = [];
-  if (totalText) parts.push("总计 " + totalText);
-  if (remText) parts.push("剩余 " + remText);
-  if (!totalText && !remText && (upItem || downItem)) parts.push("已用 " + fmtNum(usedInUnit) + unit);
-  if (expireText) parts.push(expireText);
-  return { text: parts.join(" · "), ratio, userinfo: `upload=${upBytes}; download=${downBytes}; total=${totBytes}; expire=${parseExpireSeconds(expireText)}` };
-}
-
-function extractUserinfoFromHeaders(headers) {
-  if (!headers) return "";
-  if (typeof headers.get === "function") return String(headers.get("subscription-userinfo") || "").trim();
-  if (typeof headers === "object") {
-    for (const k of Object.keys(headers)) {
-      if (String(k).toLowerCase() === "subscription-userinfo") return String(headers[k] || "").trim();
-    }
-  }
-  return "";
-}
-
-function parseShadowrocketSub(rawBody) {
-  let content = String(rawBody || "").trim();
-  if (!content) return { nodes: [], traffic: null };
-  if (!content.includes("://") && !/STATUS=/i.test(content)) {
-    const decoded = decodeB64Text(content);
-    if (decoded) content = decoded.trim();
-  }
-  const list = [];
-  let traffic = null;
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (/^STATUS=/i.test(line)) { traffic = parseStatusLine(line); continue; }
-    if (line.startsWith("#") || !line.includes("://")) continue;
-    const protoMatch = line.match(/^([a-zA-Z0-9+.-]+):\/\//), hashPos = line.indexOf("#");
-    let title = "";
-    if (hashPos >= 0) {
-      const frag = line.slice(hashPos + 1).trim();
-      try { title = decodeURIComponent(frag); } catch (_) { title = frag; }
-    }
-    const nodeName = title || ("节点" + formatIndex02(list.length + 1));
-    if (NON_NODE_RE.test(nodeName)) continue;
-    list.push({ id: "n_" + (list.length + 1), name: nodeName, protocol: protoMatch ? protoMatch[1].toUpperCase() : "NODE", raw: line });
-  }
-  return { nodes: list, traffic };
-}
-
-function safeRegex(pattern) {
-  const pat = String(pattern || "").trim();
-  if (!pat) return null;
-  try { return new RegExp(pat); } catch (_) { return null; }
-}
-
-function matchRegionRule(name) {
-  const raw = String(name || "");
-  for (const item of REGION_RULES) {
-    for (const z of item.zh) {
-      if (raw.includes(z)) return item;
-    }
-  }
-  const upper = raw.toUpperCase();
-  for (const item of REGION_RULES) {
-    for (const code of item.codes) {
-      const re = new RegExp(`(?:^|[^A-Z0-9])${code}(?:[^A-Z0-9]|$)`);
-      if (re.test(upper)) return item;
-    }
-  }
-  return null;
-}
-
-function hasOriginalFlag(name) {
-  return FLAG_EMOJI_RE.test(String(name || ""));
-}
-
-function extractFlagEmoji(name, fallbackRule) {
-  const raw = String(name || "");
-  const m = raw.match(FLAG_EMOJI_RE);
-  if (m) return m[0];
-  return (fallbackRule && fallbackRule.flag) || "";
-}
-
-function formatIndex02(num) {
-  return String(num).padStart(2, "0");
-}
-
-function renameNodeRaw(node, nextName, extraMeta) {
-  const idx = node.raw.indexOf("#");
-  const nextRaw = idx >= 0 ? node.raw.slice(0, idx + 1) + encodeURIComponent(nextName) : (node.raw ? node.raw + "#" + encodeURIComponent(nextName) : nextName);
-  return Object.assign({ id: node.id, name: nextName, protocol: node.protocol, raw: nextRaw }, extraMeta || {});
-}
-
-function composeTidyName(region, index02, flagEmoji, keepFlag, hadFlag) {
-  const shouldShowFlag = keepFlag ? (hadFlag ? Boolean(flagEmoji) : true) : false;
-  const prefix = shouldShowFlag && flagEmoji ? flagEmoji : "";
-  return `${prefix}${region}${index02}`;
-}
-
-function renumberTidyNodes(nodes, keepFlag) {
-  const counts = {};
-  return nodes.map(n => {
-    const rawName = String(n.name || "");
-    const hadFlag = typeof n._hadFlag === "boolean" ? n._hadFlag : hasOriginalFlag(rawName);
-    const baseMatch = rawName.match(/^(?:[\u{1F1E6}-\u{1F1FF}]{2})?(.+?)\d{2,}$/u);
-    const rule = n._regionName ? REGION_RULES.find(x => x.name === n._regionName) || matchRegionRule(rawName) : matchRegionRule(rawName);
-    const region = n._regionName || (baseMatch ? baseMatch[1].trim() : (rule ? rule.name : ""));
-    if (!region) return n;
-    const flagEmoji = n._flagEmoji || extractFlagEmoji(rawName, rule);
-    counts[region] = (counts[region] || 0) + 1;
-    return renameNodeRaw(n, composeTidyName(region, formatIndex02(counts[region]), flagEmoji, keepFlag, hadFlag), { _hadFlag: hadFlag, _regionName: region, _flagEmoji: flagEmoji });
+const readStore = () => {
+  const raw = $persistentStore.read(STORE);
+  if (!raw) { const init = { subscriptions: [] }; $persistentStore.write(JSON.stringify(init), STORE); return init; }
+  try { const o = JSON.parse(raw); return o && Array.isArray(o.subscriptions) ? o : { subscriptions: [] }; } catch { return { subscriptions: [] }; }
+};
+const writeStore = store => $persistentStore.write(JSON.stringify(store), STORE);
+const notify = (title, body) => { if (typeof $notification !== "undefined" && $notification.post) $notification.post(title, "", body); };
+const httpGet = (url, headers, timeoutSec) => new Promise((resolve, reject) => {
+  $httpClient.get({ url, headers, timeout: timeoutSec }, (err, resp, data) => {
+    if (err) return reject(new Error(String(err)));
+    const status = resp && (resp.status ?? resp.statusCode) || 0;
+    resolve({ status, text: typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: false }).decode(data || new Uint8Array(0)) });
   });
+});
+
+async function fetchSub(url) {
+  if (!/^https?:\/\//i.test(String(url || "").trim())) throw new Error("订阅地址无效");
+  const resp = await httpGet(url.trim(), { "User-Agent": UA }, 15);
+  if (resp.status < 200 || resp.status >= 300) throw new Error(`HTTP ${resp.status}`);
+  const text = resp.text, dec = b64Dec(text), src = dec.includes("://") || /STATUS=/i.test(dec) ? dec : text, rawNodes = parseNodes(src);
+  if (!rawNodes.length) throw new Error("未解析到有效小火箭节点");
+  const tr = parseTraffic(src);
+  return { raw_nodes: rawNodes, traffic_text: tr.traffic_text, userinfo_header: tr.userinfo_header };
 }
 
-function tidyNodes(nodes, keepFlag) {
-  const groups = new Map(), unmatched = [];
-  for (const n of nodes) {
-    const rule = matchRegionRule(n.name);
-    if (rule) {
-      const hadFlag = hasOriginalFlag(n.name);
-      const flagEmoji = extractFlagEmoji(n.name, rule);
-      if (!groups.has(rule.name)) groups.set(rule.name, []);
-      groups.get(rule.name).push({ node: n, hadFlag, flagEmoji });
-    } else {
-      unmatched.push(n);
-    }
-  }
-  const matchedOrdered = [];
-  for (const [region, list] of groups.entries()) {
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      matchedOrdered.push(renameNodeRaw(item.node, composeTidyName(region, formatIndex02(i + 1), item.flagEmoji, keepFlag, item.hadFlag), { _hadFlag: item.hadFlag, _regionName: region, _flagEmoji: item.flagEmoji }));
-    }
-  }
-  return matchedOrdered.concat(unmatched);
-}
+const req = (typeof $request !== "undefined" && $request) ? $request : {};
+const method = String(req.method || "GET").toUpperCase();
+const pathname = pathOf(req.url || "");
+const cors = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
+const json = (d, status = 200) => ({ status, headers: cors, body: JSON.stringify(d) });
+const subRes = (body, status = 200, userinfo = "") => { const h = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "Profile-Update-Interval": "24" }; if (userinfo) h["Subscription-Userinfo"] = userinfo; return { status, headers: h, body: method === "HEAD" ? "" : body }; };
 
-function stripInternalMeta(nodes) {
-  return nodes.map(n => ({ id: n.id, name: n.name, protocol: n.protocol, raw: n.raw }));
-}
+const store = readStore();
+let out;
 
-function applyNodeFilterAndRename(nodes, rules) {
-  let current = Array.isArray(nodes) ? nodes.map(n => ({ id: n.id, name: String(n.name || ""), protocol: String(n.protocol || ""), raw: String(n.raw || "") })).filter(n => n.name && !NON_NODE_RE.test(n.name)) : [];
-  const r = normalizeRules(rules);
-  const keepList = r.keep.map(safeRegex).filter(Boolean);
-  if (keepList.length) current = current.filter(n => keepList.some(re => re.test(n.name)));
-  const excludeList = r.exclude.map(safeRegex).filter(Boolean);
-  if (excludeList.length) current = current.filter(n => !excludeList.some(re => re.test(n.name)));
-  const delList = r.delname.map(safeRegex).filter(Boolean);
-  if (delList.length) {
-    current = current.map(n => {
-      let nextName = n.name;
-      for (const re of delList) nextName = nextName.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"), "");
-      return { ...n, name: nextName };
-    });
-  }
-  for (const pair of r.rename) {
-    const matchRe = safeRegex(pair && pair.old);
-    if (!matchRe) continue;
-    const repl = String((pair && pair.new) ?? ""), gRe = new RegExp(matchRe.source, matchRe.flags.includes("g") ? matchRe.flags : matchRe.flags + "g");
-    current = current.map(n => ({ ...n, name: n.name.replace(gRe, repl) }));
-  }
-  current = current.map(n => renameNodeRaw(n, n.name.trim())).filter(n => n.name.length > 0 && !NON_NODE_RE.test(n.name));
-
-  if (r.tidy && current.length > 0) {
-    current = tidyNodes(current, r.keepFlag);
-  }
-
-  const orderKeys = String(r.sort || "").split(">").map(k => k.trim()).filter(Boolean);
-  if (orderKeys.length > 0 && current.length > 1) {
-    const matched = [], rest = current.slice();
-    for (const key of orderKeys) {
-      for (let i = rest.length - 1; i >= 0; i--) {
-        if (rest[i].name.includes(key)) { matched.push(rest[i]); rest.splice(i, 1); }
-      }
-    }
-    current = matched.concat(rest);
-    if (r.tidy) current = renumberTidyNodes(current, r.keepFlag);
-  }
-  return stripInternalMeta(current);
-}
-
-function parseJsonBody() {
-  const raw = ($request && $request.body) || "";
-  if (typeof raw === "object" && raw !== null) return raw;
-  try { return JSON.parse(String(raw || "{}")); } catch (_) { return {}; }
-}
-
-function httpGetAsync(url, options) {
-  return new Promise((resolve, reject) => {
-    const opts = Object.assign({ url }, options || {});
-    $httpClient.get(opts, (error, response, data) => {
-      if (error) return reject(error);
-      const status = Number((response && (response.status ?? response.statusCode)) || 200);
-      resolve({
-        status,
-        headers: (response && response.headers) || {},
-        text: async () => String(data ?? "")
-      });
-    });
-  });
-}
-
-(async () => {
-  const req = typeof $request !== "undefined" ? $request : null;
-  if (!req || !req.url) return $done({});
-
-  const parsedUrl = new URL(req.url);
-  if (parsedUrl.hostname !== "node.hub") return $done({});
-
-  const path = parsedUrl.pathname.replace(/\/+$/, "") || "/";
-  const method = String(req.method || "GET").toUpperCase();
-
-  if (method === "POST" && path === "/api/init") {
-    return sendJson({ ok: true, config: getStorage() });
-  }
-
-  if (method === "POST" && path === "/api/fetch") {
-    const body = parseJsonBody();
-    const subUrl = String(body.url || "").trim();
-    if (!subUrl) return sendJson({ ok: false, error: "订阅地址不能为空" }, 400);
+if (pathname.startsWith("/sub/")) {
+  const id = decU(pathname.slice(5).split("/")[0] || "").trim(), idx = store.subscriptions.findIndex(x => x.id === id);
+  if (idx < 0) out = subRes("Not found", 404);
+  else {
+    const s = store.subscriptions[idx], fb = (s.nodes && s.nodes.length) ? s.nodes : (s.raw_nodes || []);
     try {
-      const res = await httpGetAsync(subUrl, { headers: { "User-Agent": CLIENT_UA }, timeout: 15 });
-      if (res.status >= 400) return sendJson({ ok: false, error: "请求失败 (状态码: " + res.status + ")" }, 502);
-      const { nodes, traffic } = parseShadowrocketSub(await res.text());
-      return sendJson({ ok: true, nodes, previewNodes: applyNodeFilterAndRename(nodes, body.rules), traffic });
+      const fetched = await fetchSub(s.source_url);
+      const next = { ...s, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "" };
+      store.subscriptions[idx] = next; writeStore(store);
+      out = subRes(packSub(applyRules(fetched.raw_nodes, s.rules)), 200, next.userinfo_header);
     } catch (err) {
-      return sendJson({ ok: false, error: formatFetchError(err) }, 500);
+      notify("请求失败", `机场：${errMsg(err)}\n返回旧的缓存节点`);
+      out = subRes(packSub(fb), 200, s.userinfo_header || "");
     }
   }
-
-  if (method === "POST" && path === "/api/preview") {
-    const body = parseJsonBody();
-    return sendJson({ ok: true, previewNodes: applyNodeFilterAndRename(Array.isArray(body.nodes) ? body.nodes : [], body.rules) });
+} else if (method === "OPTIONS") {
+  out = { status: 204, headers: cors, body: "" };
+} else {
+  const path = pathname.replace(/^\/api/, "") || "/";
+  const subMatch = path.match(/^\/subscriptions\/([^/]+)$/);
+  const refreshMatch = path.match(/^\/subscriptions\/([^/]+)\/refresh$/);
+  let body = {};
+  if (method === "POST" && req.body) {
+    try { body = typeof req.body === "string" ? JSON.parse(req.body) : req.body; } catch { out = json({ ok: false, error: "Invalid JSON" }, 400); }
   }
-
-  if (method === "POST" && path === "/api/save") {
-    const body = parseJsonBody();
-    const subUrl = String(body.url || "").trim();
-    if (!subUrl) return sendJson({ ok: false, error: "订阅地址不能为空" }, 400);
-    const store = getStorage(), id = buildSubId12(subUrl), prevId = String(body.prevId || "").trim();
-    const existingGroup = prevId && store.groups[prevId] ? store.groups[prevId] : store.groups[id];
-    const group = {
-      id,
-      remark: String(body.remark || "").trim() || id,
-      url: subUrl,
-      subUrl: "https://node.hub/sub/" + id,
-      rules: normalizeRules(body.rules),
-      updatedAt: Date.now()
-    };
-    const nextGroups = {};
-    for (const k of Object.keys(store.groups)) {
-      if (k === prevId || k === id) {
-        nextGroups[id] = group;
-      } else {
-        nextGroups[k] = store.groups[k];
-      }
+  if (out) { /* JSON parse error */ }
+  else if (method === "GET" && path === "/subscriptions") out = json({ ok: true, subscriptions: store.subscriptions });
+  else if (method === "GET" && subMatch) { const id = decU(subMatch[1]).trim(), s = store.subscriptions.find(x => x.id === id); out = s ? json({ ok: true, subscription: s }) : json({ ok: false, error: "订阅不存在" }, 404); }
+  else if (method === "DELETE" && subMatch) { const id = decU(subMatch[1]).trim(); store.subscriptions = store.subscriptions.filter(x => x.id !== id); writeStore(store); out = json({ ok: true, subscriptions: store.subscriptions }); }
+  else if (method === "POST" && refreshMatch) {
+    const id = decU(refreshMatch[1]).trim(), idx = store.subscriptions.findIndex(x => x.id === id);
+    if (idx < 0) out = json({ ok: false, error: "订阅不存在" }, 404);
+    else {
+      const s = store.subscriptions[idx];
+      try {
+        const fetched = await fetchSub(s.source_url);
+        const updated = { ...s, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "", raw_nodes: fetched.raw_nodes, nodes: applyRules(fetched.raw_nodes, s.rules), updated_at: Date.now() };
+        store.subscriptions[idx] = updated; writeStore(store);
+        out = json({ ok: true, subscription: updated, subscriptions: store.subscriptions });
+      } catch (err) { const reason = errMsg(err); notify("请求失败", `${reason}\n返回旧的缓存节点`); out = json({ ok: false, error: reason, fallback: "返回旧的缓存节点" }, 502); }
     }
-    if (!nextGroups[id]) nextGroups[id] = group;
-    store.groups = Array.isArray(body.order) && body.order.length ? reorderGroupsMap(nextGroups, body.order.map(x => x === prevId ? id : x)) : nextGroups;
-    putStorage(store);
-    return sendJson({ ok: true, group: store.groups[id] || existingGroup, config: store });
-  }
-
-  if (method === "POST" && path === "/api/reorder") {
-    const body = parseJsonBody();
-    const store = getStorage();
-    store.groups = reorderGroupsMap(store.groups, body.order);
-    putStorage(store);
-    return sendJson({ ok: true, config: store });
-  }
-
-  if (method === "POST" && path === "/api/settings") {
-    const body = parseJsonBody();
-    const store = getStorage();
-    store.settings = normalizeSettings(Object.assign({}, store.settings, body.settings || body));
-    putStorage(store);
-    return sendJson({ ok: true, settings: store.settings, config: store });
-  }
-
-  if (method === "POST" && path === "/api/delete") {
-    const body = parseJsonBody();
-    const id = String(body.id || "").trim(), store = getStorage();
-    if (id && store.groups[id]) { delete store.groups[id]; putStorage(store); }
-    return sendJson({ ok: true, config: store });
-  }
-
-  const subMatch = path.match(/^\/sub\/([0-9A-Za-z]{12})$/);
-  if (subMatch && (method === "GET" || method === "HEAD")) {
-    const group = getStorage().groups[subMatch[1]];
-    if (!group) return sendText("Subscription not found", 404);
-    let baseNodes = [], traffic = null, userinfoHeader = "";
+  } else if (method === "POST" && path === "/nodes/fetch") {
+    const srcUrl = String(body.source_url || "").trim();
     try {
-      const res = await httpGetAsync(group.url, { headers: { "User-Agent": CLIENT_UA }, timeout: 15 });
-      if (res.status < 400) {
-        userinfoHeader = extractUserinfoFromHeaders(res.headers);
-        const parsed = parseShadowrocketSub(await res.text());
-        baseNodes = parsed.nodes;
-        traffic = parsed.traffic;
-      }
-    } catch (_) {}
-    if (!userinfoHeader && traffic && traffic.userinfo) userinfoHeader = traffic.userinfo;
-    const rawLines = applyNodeFilterAndRename(baseNodes, group.rules).map(n => n.raw).filter(Boolean).join("\n");
-    return sendText(encodeB64Text(rawLines), 200, userinfoHeader ? { "subscription-userinfo": userinfoHeader } : {});
+      const fetched = await fetchSub(srcUrl), nodes = applyRules(fetched.raw_nodes, body.rules), id = subId(srcUrl);
+      out = json({ ok: true, id, share_url: SUB_BASE + id, traffic_text: fetched.traffic_text, userinfo_header: fetched.userinfo_header, raw_count: fetched.raw_nodes.length, count: nodes.length, raw_nodes: fetched.raw_nodes, nodes });
+    } catch (err) { const reason = errMsg(err); notify("请求失败", `${reason}\n返回旧的缓存节点`); out = json({ ok: false, error: reason, fallback: "返回旧的缓存节点" }, 502); }
+  } else if (method === "POST" && path === "/nodes/preview") {
+    out = json({ ok: true, count: applyRules(body.raw_nodes || [], body.rules).length, nodes: applyRules(body.raw_nodes || [], body.rules) });
+  } else if (method === "POST" && path === "/subscriptions") {
+    const name = String(body.name || "").trim() || "未命名订阅", sourceUrl = String(body.source_url || "").trim(), id = subId(sourceUrl), rules = normRules(body.rules), rawNodes = Array.isArray(body.raw_nodes) ? body.raw_nodes : [];
+    const nodes = Array.isArray(body.nodes) ? body.nodes : applyRules(rawNodes, rules);
+    const reqId = body.id ? String(body.id).trim() : "", byIdIdx = reqId ? store.subscriptions.findIndex(x => x.id === reqId) : -1;
+    const prev = byIdIdx >= 0 ? store.subscriptions[byIdIdx] : store.subscriptions.find(x => x.id === id);
+    const sid = byIdIdx >= 0 ? store.subscriptions[byIdIdx].id : (reqId || id);
+    const item = { id: sid, share_url: SUB_BASE + sid, name, source_url: sourceUrl, traffic_text: String(body.traffic_text ?? prev?.traffic_text ?? ""), userinfo_header: String(body.userinfo_header ?? prev?.userinfo_header ?? ""), rules, raw_nodes: rawNodes, nodes, updated_at: Date.now() };
+    if (byIdIdx >= 0) store.subscriptions[byIdIdx] = item;
+    else { const i = store.subscriptions.findIndex(x => x.id === item.id); if (i >= 0) store.subscriptions[i] = item; else store.subscriptions.unshift(item); }
+    store.subscriptions = store.subscriptions.filter((x, i) => x.id !== item.id || i === (byIdIdx >= 0 ? byIdIdx : store.subscriptions.findIndex(y => y.id === item.id)));
+    writeStore(store);
+    out = json({ ok: true, subscription: item, subscriptions: store.subscriptions });
+  } else if (method === "POST" && path === "/subscriptions/order") {
+    const ids = Array.isArray(body.subscription_ids) ? body.subscription_ids.map(String) : [], map = new Map(store.subscriptions.map(s => [s.id, s])), next = [];
+    for (const id of ids) { if (map.has(id)) { next.push(map.get(id)); map.delete(id); } }
+    for (const s of store.subscriptions) { if (map.has(s.id)) next.push(s); }
+    store.subscriptions = next; writeStore(store);
+    out = json({ ok: true, subscriptions: store.subscriptions });
+  } else {
+    out = json({ ok: false, error: "Not Found" }, 404);
   }
+}
 
-  return $done({});
-})().catch(() => $done({}));
+$done(out);
