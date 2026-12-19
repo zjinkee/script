@@ -122,19 +122,45 @@ function applyOrganize(list, flag) {
   return m.map(({ n, r }) => { const reg = regions[r]; seq[reg.label] = (seq[reg.label] || 0) + 1; return { ...n, name: `${flag ? reg.flag : ""}${reg.label}${String(seq[reg.label]).padStart(2, "0")}` }; }).concat(rest);
 }
 
+const normRenameRules = x => {
+  if (Array.isArray(x.rename_rules)) {
+    const list = x.rename_rules.map(it => ({ match: String(it?.match ?? ""), to: String(it?.to ?? "") }));
+    return list.length ? list : [{ match: "", to: "" }];
+  }
+  return [{ match: String(x.rename_match ?? ""), to: String(x.rename_to ?? "") }];
+};
+
 const normRules = r => {
   const x = r || {};
-  return { order: Array.isArray(x.order) ? x.order : ["keep", "exclude", "remove", "rename", "organize", "sort"], keep: x.keep || "", exclude: x.exclude || "", remove: x.remove || "", rename_match: x.rename_match || "", rename_to: x.rename_to || "", sort: x.sort || "", organize: !!x.organize, organize_flag: !!x.organize_flag };
+  const renameRules = normRenameRules(x);
+  return {
+    order: Array.isArray(x.order) ? x.order : ["keep", "exclude", "remove", "rename", "organize", "sort"],
+    keep: x.keep || "",
+    exclude: x.exclude || "",
+    remove: x.remove || "",
+    rename_rules: renameRules,
+    rename_match: renameRules[0]?.match || "",
+    rename_to: renameRules[0]?.to || "",
+    sort: x.sort || "",
+    organize: !!x.organize,
+    organize_flag: !!x.organize_flag
+  };
 };
 
 function applyRules(nodes, rawRules = {}) {
-  const r = normRules(rawRules), k = rx(r.keep), e = rx(r.exclude), rm = rx(r.remove), m = rx(r.rename_match), to = String(r.rename_to || "");
+  const r = normRules(rawRules), k = rx(r.keep), e = rx(r.exclude), rm = rx(r.remove);
+  const renames = r.rename_rules.map(it => ({ re: rx(it.match), to: String(it.to || "") })).filter(it => it.re);
   let list = (nodes || []).map(n => ({ ...n }));
   for (const op of r.order) {
     if (op === "keep" && k) list = list.filter(n => k.test(n.name));
     else if (op === "exclude" && e) list = list.filter(n => !e.test(n.name));
     else if (op === "remove" && rm) { const g = new RegExp(rm.source, rm.flags.includes("g") ? rm.flags : rm.flags + "g"); list = list.map(n => ({ ...n, name: n.name.replace(g, "").trim() || n.name })); }
-    else if (op === "rename" && m) { const g = new RegExp(m.source, m.flags.includes("g") ? m.flags : m.flags + "g"); list = list.map(n => ({ ...n, name: m.test(n.name) ? n.name.replace(g, to) : n.name })); }
+    else if (op === "rename" && renames.length) {
+      for (const item of renames) {
+        const g = new RegExp(item.re.source, item.re.flags.includes("g") ? item.re.flags : item.re.flags + "g");
+        list = list.map(n => ({ ...n, name: item.re.test(n.name) ? n.name.replace(g, item.to) : n.name }));
+      }
+    }
     else if (op === "organize" && r.organize) list = applyOrganize(list, r.organize_flag);
     else if (op === "sort" && r.sort) list = sortByText(list, r.sort);
   }
@@ -275,7 +301,8 @@ if (pathname.startsWith("/sub/")) {
       const item = { id: sid, share_url: SUB_BASE + sid, name, source_url: sourceUrl, traffic_text: String(body.traffic_text ?? prev?.traffic_text ?? ""), userinfo_header: String(body.userinfo_header ?? prev?.userinfo_header ?? ""), rules, raw_nodes: rawNodes, nodes, updated_at: Date.now() };
       if (byIdIdx >= 0) store.subscriptions[byIdIdx] = item;
       else { const i = store.subscriptions.findIndex(x => x.id === item.id); if (i >= 0) store.subscriptions[i] = item; else store.subscriptions.unshift(item); }
-      store.subscriptions = store.subscriptions.filter((x, i) => x.id !== item.id || i === (byIdIdx >= 0 ? byIdIdx : store.subscriptions.findIndex(y => y.id === item.id)));
+      const keepIdx = byIdIdx >= 0 ? byIdIdx : store.subscriptions.findIndex(y => y.id === item.id);
+      store.subscriptions = store.subscriptions.filter((x, i) => x.id !== item.id || i === keepIdx);
       writeStore(store);
       $done(json({ ok: true, subscription: item, subscriptions: store.subscriptions }));
     } else if (method === "POST" && path === "/subscriptions/order") {
