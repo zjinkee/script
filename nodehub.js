@@ -225,17 +225,17 @@ if (pathname.startsWith("/sub/")) {
   if (idx < 0) {
     $done(subRes("Not found", 404));
   } else {
-    const s = store.subscriptions[idx], fb = (s.nodes && s.nodes.length) ? s.nodes : (s.raw_nodes || []);
+    const s = store.subscriptions[idx], fb = Array.isArray(s.raw_nodes) ? s.raw_nodes : [];
     try {
       const fetched = await fetchSub(s.source_url);
-      const next = { ...s, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "" };
+      const next = { id: s.id, share_url: s.share_url || (SUB_BASE + s.id), name: s.name, source_url: s.source_url, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "", rules: normRules(s.rules), raw_nodes: fetched.raw_nodes, updated_at: Date.now() };
       store.subscriptions[idx] = next; writeStore(store);
-      $done(subRes(packSub(applyRules(fetched.raw_nodes, s.rules)), 200, next.userinfo_header));
+      $done(subRes(packSub(applyRules(next.raw_nodes, next.rules)), 200, next.userinfo_header));
     } catch (err) {
       const label = String(s.name || "").trim() || "机场";
       const detail = `${label}：${errMsg(err)}`;
       $notification.post("请求失败", "", `${detail}\n返回旧的缓存节点`);
-      $done(subRes(packSub(fb), 200, s.userinfo_header || ""));
+      $done(subRes(packSub(applyRules(fb, s.rules)), 200, s.userinfo_header || ""));
     }
   }
 } else if (method === "OPTIONS") {
@@ -249,7 +249,7 @@ if (pathname.startsWith("/sub/")) {
     $done(json({ ok: true, subscriptions: store.subscriptions }));
   } else if (method === "GET" && subMatch) {
     const id = decU(subMatch[1]).trim(), s = store.subscriptions.find(x => x.id === id);
-    $done(s ? json({ ok: true, subscription: s }) : json({ ok: false, error: "订阅不存在" }, 404));
+    $done(s ? json({ ok: true, subscription: { ...s, nodes: applyRules(s.raw_nodes || [], s.rules) } }) : json({ ok: false, error: "订阅不存在" }, 404));
   } else if (method === "DELETE" && subMatch) {
     const id = decU(subMatch[1]).trim();
     store.subscriptions = store.subscriptions.filter(x => x.id !== id); writeStore(store);
@@ -262,9 +262,9 @@ if (pathname.startsWith("/sub/")) {
       const s = store.subscriptions[idx];
       try {
         const fetched = await fetchSub(s.source_url);
-        const updated = { ...s, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "", raw_nodes: fetched.raw_nodes, nodes: applyRules(fetched.raw_nodes, s.rules), updated_at: Date.now() };
+        const updated = { id: s.id, share_url: s.share_url || (SUB_BASE + s.id), name: s.name, source_url: s.source_url, traffic_text: fetched.traffic_text || s.traffic_text || "", userinfo_header: fetched.userinfo_header || s.userinfo_header || "", rules: normRules(s.rules), raw_nodes: fetched.raw_nodes, updated_at: Date.now() };
         store.subscriptions[idx] = updated; writeStore(store);
-        $done(json({ ok: true, subscription: updated, subscriptions: store.subscriptions }));
+        $done(json({ ok: true, subscription: { ...updated, nodes: applyRules(updated.raw_nodes, updated.rules) }, subscriptions: store.subscriptions }));
       } catch (err) {
         const label = String(s.name || "").trim() || STORE;
         const detail = `${label}：${errMsg(err)}`;
@@ -294,17 +294,16 @@ if (pathname.startsWith("/sub/")) {
       $done(json({ ok: true, count: applyRules(body.raw_nodes || [], body.rules).length, nodes: applyRules(body.raw_nodes || [], body.rules) }));
     } else if (method === "POST" && path === "/subscriptions") {
       const name = String(body.name || "").trim() || "未命名订阅", sourceUrl = String(body.source_url || "").trim(), id = subId(sourceUrl), rules = normRules(body.rules), rawNodes = Array.isArray(body.raw_nodes) ? body.raw_nodes : [];
-      const nodes = Array.isArray(body.nodes) ? body.nodes : applyRules(rawNodes, rules);
       const reqId = body.id ? String(body.id).trim() : "", byIdIdx = reqId ? store.subscriptions.findIndex(x => x.id === reqId) : -1;
       const prev = byIdIdx >= 0 ? store.subscriptions[byIdIdx] : store.subscriptions.find(x => x.id === id);
       const sid = byIdIdx >= 0 ? store.subscriptions[byIdIdx].id : (reqId || id);
-      const item = { id: sid, share_url: SUB_BASE + sid, name, source_url: sourceUrl, traffic_text: String(body.traffic_text ?? prev?.traffic_text ?? ""), userinfo_header: String(body.userinfo_header ?? prev?.userinfo_header ?? ""), rules, raw_nodes: rawNodes, nodes, updated_at: Date.now() };
+      const item = { id: sid, share_url: SUB_BASE + sid, name, source_url: sourceUrl, traffic_text: String(body.traffic_text ?? prev?.traffic_text ?? ""), userinfo_header: String(body.userinfo_header ?? prev?.userinfo_header ?? ""), rules, raw_nodes: rawNodes, updated_at: Date.now() };
       if (byIdIdx >= 0) store.subscriptions[byIdIdx] = item;
       else { const i = store.subscriptions.findIndex(x => x.id === item.id); if (i >= 0) store.subscriptions[i] = item; else store.subscriptions.unshift(item); }
       const keepIdx = byIdIdx >= 0 ? byIdIdx : store.subscriptions.findIndex(y => y.id === item.id);
       store.subscriptions = store.subscriptions.filter((x, i) => x.id !== item.id || i === keepIdx);
       writeStore(store);
-      $done(json({ ok: true, subscription: item, subscriptions: store.subscriptions }));
+      $done(json({ ok: true, subscription: { ...item, nodes: applyRules(item.raw_nodes, item.rules) }, subscriptions: store.subscriptions }));
     } else if (method === "POST" && path === "/subscriptions/order") {
       const ids = Array.isArray(body.subscription_ids) ? body.subscription_ids.map(String) : [], map = new Map(store.subscriptions.map(s => [s.id, s])), next = [];
       for (const id of ids) { if (map.has(id)) { next.push(map.get(id)); map.delete(id); } }
